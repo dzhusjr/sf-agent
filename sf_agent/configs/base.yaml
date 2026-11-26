@@ -24,6 +24,7 @@ env:
       - states/ryu_vs_sagat.state
       - states/ryu_vs_bison.state
     frame_skip: 4
+    use_velocity: false  # true -> 13 RAM features (adds x/y velocity of both fighters); changes obs shape, retrain from scratch
     use_macros: true     # add hadouken / shoryuken / tatsumaki macro actions
     episode: match       # round | match (best of 3)
     intro_frames: 120    # skip the 'ROUND 1 / FIGHT' intro (no control for ~115 frames, measured)

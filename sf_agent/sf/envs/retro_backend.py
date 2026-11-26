@@ -53,6 +53,9 @@ MACROS = {
 }
 
 
+VEL_SCALE = 16.0   # position change per agent step (4 frames) mapped to ~[-1, 1] after clipping
+
+
 class SF2RetroEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array", "human"]}
 
@@ -61,7 +64,8 @@ class SF2RetroEnv(gym.Env):
                  episode: str = "match", max_round_steps: int = 1500,
                  intro_frames: int = 120,
                  win_bonus: float = 1.0, render_mode: str | None = None,
-                 state_paths: list[str] | None = None, seed: int | None = None):
+                 state_paths: list[str] | None = None, seed: int | None = None,
+                 use_velocity: bool = False):
         import stable_retro  # imported lazily so other backends work without it
 
         self.frame_skip = frame_skip
@@ -73,6 +77,8 @@ class SF2RetroEnv(gym.Env):
         self.max_round_steps = max_round_steps
         self.win_bonus = win_bonus
         self.render_mode = render_mode
+        self.use_velocity = use_velocity       # +4 features: per-step x/y velocity of both fighters
+        self._prev_pos = None
 
         self.env = stable_retro.make(
             GAME, info=DATA_JSON,
@@ -98,7 +104,7 @@ class SF2RetroEnv(gym.Env):
             self.actions += [("macro", m) for m in MACROS]
         self.action_space = gym.spaces.Discrete(len(self.actions))
 
-        spaces = {"state": gym.spaces.Box(-1.0, 1.0, (9,), np.float32)}
+        spaces = {"state": gym.spaces.Box(-1.0, 1.0, (13 if use_velocity else 9,), np.float32)}
         if use_frame:
             spaces["frame"] = gym.spaces.Box(0, 255, (84, 84, 1), np.uint8)
         self.observation_space = gym.spaces.Dict(spaces)
@@ -144,6 +150,12 @@ class SF2RetroEnv(gym.Env):
         s = np.array([own, opp, dx, abs(dx), i.get("agent_y", 0) / 256.0, i.get("enemy_y", 0) / 256.0,
                       i.get("agent_status", 0) / 65535.0, i.get("enemy_status", 0) / 65535.0,
                       self.t / self.max_round_steps], np.float32)
+        if self.use_velocity:
+            pos = np.array([i.get("agent_x", 0), i.get("enemy_x", 0),
+                            i.get("agent_y", 0), i.get("enemy_y", 0)], np.float32)
+            vel = np.zeros(4, np.float32) if self._prev_pos is None else (pos - self._prev_pos) / VEL_SCALE
+            self._prev_pos = pos
+            s = np.concatenate([s, vel])
         obs = {"state": np.clip(s, -1.0, 1.0)}
         if self.use_frame:
             import cv2
@@ -176,6 +188,7 @@ class SF2RetroEnv(gym.Env):
         for _ in range(max(1, self.intro_frames)):        # also populates RAM variables
             img, _, _, _, self.info = self.env.step(noop)
         self.t = 0
+        self._prev_pos = None
         self.rounds = {"won": 0, "lost": 0}
         self._last_img = img
         own, opp = self._hp(self.info)

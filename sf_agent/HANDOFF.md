@@ -19,6 +19,14 @@ NOT done (your part):
 2. VSC setup and all real training runs. **Nothing has been trained on the VSC yet.**
 3. Baselines E1-E3, seeds, plots, milestone text.
 
+## UPDATE 25 Nov: coach meeting, velocity features, AUC
+
+- Coach (18/11): the report must compare our work with existing work (draft in the Claude Doc "SF2 RL related work") and compare win rates across different CPU opponents (`python tools/eval_all.py --all-opponents --rounds 50`, run on a machine with the ROM).
+- Milestone upload deadline was 15/11 (not 13/11).
+- New, off by default: `env.retro.use_velocity=true` adds 4 features (x/y velocity of both fighters, 13 RAM features instead of 9). It changes the observation shape, so train from scratch; old models still need `false`. Untested against the real emulator (needs ROM): first check `python -c` that obs["state"].shape == (13,), then train a short run.
+- New: `aux/auc` (ROC AUC of the threat head on each aux phase) in progress.csv; 0.5 = chance. Smoke tests pass (7/7, dummy backend).
+- Still to do: controlled rerun (ppo_mlp, lstm, lstm_aux with gamma 0.97, ent 0.01, 16 envs, linear LR, 3 seeds, save model.zip), then the same with `env.retro.use_velocity=true`; wall-distance feature needs the stage x-range from RAM (not done).
+
 ## UPDATE 12 Nov: what the first runs showed and what to do next
 
 First VSC runs (5M steps, 9 training opponents): RAM agents (PPO-MLP, LSTM) reach round win rate ~0.45-0.5, the pixel-only CNN ~0.3, RAM+frame LSTM no better than RAM-only.
