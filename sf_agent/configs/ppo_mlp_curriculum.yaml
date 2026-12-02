@@ -1,0 +1,22 @@
+# PPO-MLP curriculum, ordered by recent PPO training win rate (easiest first).
+base: base.yaml
+run_name: ppo_mlp_curriculum
+algo: ppo
+env:
+  frame_stack: 4
+  retro:
+    state_paths:
+      - states/ryu_vs_chunli.state
+      - states/ryu_vs_zangief.state
+      - states/ryu_vs_honda.state
+      - states/ryu_vs_guile.state
+      - states/ryu_vs_vega.state
+      - states/ryu_vs_bison.state
+      - states/ryu_vs_ken.state
+      - states/ryu_vs_ryu.state
+      - states/ryu_vs_sagat.state
+curriculum:              # multi-opponent only: start with the first `start` states of env.retro.state_paths (ladder order)
+  enabled: true
+  start: 1
+  threshold: 0.5
+  window: 100

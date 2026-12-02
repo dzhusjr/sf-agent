@@ -22,12 +22,16 @@ class WinRateEval(BaseCallback):
         self.best = -1.0
         self._next = every
 
+    def _on_training_start(self) -> None:
+        self._next = (self.num_timesteps // self.every + 1) * self.every
+
     def _on_step(self) -> bool:
         if self.num_timesteps < self._next:
             return True
         self._next += self.every
         r = play_rounds(self.model, self.eval_env, self.rounds, self.recurrent, self.deterministic)
         lo, hi = wilson_ci(r["won"], r["rounds"])
+        self.logger.record("time/total_timesteps", self.num_timesteps)
         self.logger.record("eval/win_rate", r["win_rate"])
         self.logger.record("eval/win_rate_ci_low", lo)
         self.logger.record("eval/win_rate_ci_high", hi)
