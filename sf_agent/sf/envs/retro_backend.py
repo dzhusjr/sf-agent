@@ -53,6 +53,9 @@ MACROS = {
 }
 
 
+VEL_SCALE = 16.0   # position change per agent step (4 frames) mapped to ~[-1, 1] after clipping
+
+
 class SF2RetroEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array", "human"]}
 
@@ -61,7 +64,8 @@ class SF2RetroEnv(gym.Env):
                  episode: str = "match", max_round_steps: int = 1500,
                  intro_frames: int = 120,
                  win_bonus: float = 1.0, render_mode: str | None = None,
-                 state_paths: list[str] | None = None, seed: int | None = None):
+                 state_paths: list[str] | None = None, seed: int | None = None,
+                 use_velocity: bool = False):
         import stable_retro  # imported lazily so other backends work without it
 
         self.frame_skip = frame_skip
@@ -73,6 +77,8 @@ class SF2RetroEnv(gym.Env):
         self.max_round_steps = max_round_steps
         self.win_bonus = win_bonus
         self.render_mode = render_mode
+        self.use_velocity = use_velocity       # +4 features: per-step x/y velocity of both fighters
+        self._prev_pos = None
 
         self.env = stable_retro.make(
             GAME, info=DATA_JSON,
@@ -89,6 +95,7 @@ class SF2RetroEnv(gym.Env):
             with gzip.open(sp, "rb") as fh:
                 self._states.append((os.path.splitext(os.path.basename(sp))[0], fh.read()))
         self._rng = np.random.default_rng(seed)
+        self._active = len(self._states)      # curriculum: only the first `_active` states are drawn
         self.state_name = None
         self.buttons = list(self.env.buttons)
 
@@ -97,7 +104,7 @@ class SF2RetroEnv(gym.Env):
             self.actions += [("macro", m) for m in MACROS]
         self.action_space = gym.spaces.Discrete(len(self.actions))
 
-        spaces = {"state": gym.spaces.Box(-1.0, 1.0, (9,), np.float32)}
+        spaces = {"state": gym.spaces.Box(-1.0, 1.0, (13 if use_velocity else 9,), np.float32)}
         if use_frame:
             spaces["frame"] = gym.spaces.Box(0, 255, (84, 84, 1), np.uint8)
         self.observation_space = gym.spaces.Dict(spaces)
@@ -143,6 +150,12 @@ class SF2RetroEnv(gym.Env):
         s = np.array([own, opp, dx, abs(dx), i.get("agent_y", 0) / 256.0, i.get("enemy_y", 0) / 256.0,
                       i.get("agent_status", 0) / 65535.0, i.get("enemy_status", 0) / 65535.0,
                       self.t / self.max_round_steps], np.float32)
+        if self.use_velocity:
+            pos = np.array([i.get("agent_x", 0), i.get("enemy_x", 0),
+                            i.get("agent_y", 0), i.get("enemy_y", 0)], np.float32)
+            vel = np.zeros(4, np.float32) if self._prev_pos is None else (pos - self._prev_pos) / VEL_SCALE
+            self._prev_pos = pos
+            s = np.concatenate([s, vel])
         obs = {"state": np.clip(s, -1.0, 1.0)}
         if self.use_frame:
             import cv2
@@ -161,16 +174,21 @@ class SF2RetroEnv(gym.Env):
                 break
         return img
 
+    def set_active(self, k: int):
+        """Curriculum hook: draw start states only from the first k of `state_paths`."""
+        self._active = int(min(max(k, 1), len(self._states)))
+
     # ------------------------------------------------------------------ gym API
     def reset(self, *, seed=None, options=None):
         if self._states:
-            self.state_name, self.env.initial_state = self._states[int(self._rng.integers(len(self._states)))]
+            self.state_name, self.env.initial_state = self._states[int(self._rng.integers(self._active))]
         img, self.info = self.env.reset(seed=seed)
         self.info = dict(self.info) if self.info else {}
         noop = np.zeros(len(self.buttons), np.int8)
         for _ in range(max(1, self.intro_frames)):        # also populates RAM variables
             img, _, _, _, self.info = self.env.step(noop)
         self.t = 0
+        self._prev_pos = None
         self.rounds = {"won": 0, "lost": 0}
         self._last_img = img
         own, opp = self._hp(self.info)
@@ -199,7 +217,7 @@ class SF2RetroEnv(gym.Env):
         own, opp = self._hp(self.info)
         reward = damage_reward(prev_own, own, prev_opp, opp)
         info = {"own_hp": own, "opp_hp": opp, "hp_lost": own < prev_own - 1e-6,
-                "round_done": False, "round_won": None}
+                "round_done": False, "round_won": None, "state_name": self.state_name}
 
         if not round_done and self.t >= self.max_round_steps:   # safety net
             round_done, won = True, opp < own

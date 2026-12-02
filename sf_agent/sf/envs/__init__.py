@@ -30,7 +30,8 @@ def _make_base(env_cfg: dict, rank: int, render_mode: str | None) -> gym.Env:
                            use_frame=use_frame, use_macros=r.get("use_macros", True),
                            episode=r.get("episode", "match"), win_bonus=env_cfg.get("win_bonus", 1.0),
                            intro_frames=r.get("intro_frames", 120), render_mode=render_mode,
-                           state_paths=r.get("state_paths"), seed=rank)
+                           state_paths=r.get("state_paths"), seed=rank,
+                           use_velocity=r.get("use_velocity", False))
     raise ValueError(f"unknown backend {b!r}, choose from {BACKENDS}")
 
 

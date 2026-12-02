@@ -147,7 +147,7 @@ class AuxRecurrentPPO(RecurrentPPO):
                 idx = np.arange(b, min(b + self.aux_batch_seqs, n_seq))
                 old_logits[b] = run(idx)[1]
 
-        losses, accs = [], []
+        losses, accs, all_pred, all_tgt = [], [], [], []
         p.set_training_mode(True)
         for _ in range(self.aux_epochs):
             for b in range(0, n_seq, self.aux_batch_seqs):
@@ -168,9 +168,32 @@ class AuxRecurrentPPO(RecurrentPPO):
                     acc = (((pred > 0).float() == tgt).float() * m).sum() / m.sum().clamp(min=1)
                 losses.append([bce.item(), kl.item()])
                 accs.append(acc.item())
+                keep = m > 0
+                all_pred.append(pred.detach()[keep].float().cpu().numpy())
+                all_tgt.append(tgt[keep].float().cpu().numpy())
 
         l = np.mean(losses, axis=0)
         self.logger.record("aux/bce", float(l[0]))
         self.logger.record("aux/clone_kl", float(l[1]))
         self.logger.record("aux/accuracy", float(np.mean(accs)))
+        self.logger.record("aux/auc", _auc(np.concatenate(all_pred), np.concatenate(all_tgt)))
         self.logger.record("aux/positive_rate", float((y * mask).sum() / max(mask.sum(), 1)))
+
+
+def _auc(score: np.ndarray, label: np.ndarray) -> float:
+    """ROC AUC via the rank-sum statistic (ties get average ranks); 0.5 if one class is missing."""
+    pos = label > 0.5
+    n_pos, n_neg = int(pos.sum()), int((~pos).sum())
+    if n_pos == 0 or n_neg == 0:
+        return 0.5
+    order = np.argsort(score, kind="mergesort")
+    sorted_s = score[order]
+    ranks = np.empty(len(score))
+    i = 0
+    while i < len(score):
+        j = i
+        while j + 1 < len(score) and sorted_s[j + 1] == sorted_s[i]:
+            j += 1
+        ranks[order[i:j + 1]] = (i + j) / 2.0 + 1.0
+        i = j + 1
+    return float((ranks[pos].sum() - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
