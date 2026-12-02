@@ -24,12 +24,25 @@ for run in args.runs:
         df = pd.read_csv(csv)
         if args.metric not in df:
             continue
-        df = df[["time/total_timesteps", args.metric]].dropna()
-        curves.append(df.set_index("time/total_timesteps")[args.metric])
+        steps = pd.to_numeric(df["time/total_timesteps"], errors="coerce").bfill().ffill()
+        values = pd.to_numeric(df[args.metric], errors="coerce")
+        df = pd.DataFrame({"steps": steps, args.metric: values}).dropna()
+        
+        # Skip if this specific seed has no valid metric rows yet
+        if len(df) == 0:
+            continue
+            
+        curves.append(df.groupby("steps")[args.metric].mean())
+        
     if not curves:
-        print(f"no {args.metric} in {run}")
+        print(f"Skipping {run}: no valid data points found for metric '{args.metric}' yet.")
         continue
-    grid = np.linspace(0, min(c.index.max() for c in curves), 50)
+    start = max(c.index.min() for c in curves)
+    end = min(c.index.max() for c in curves)
+    if start > end:
+        print(f"Skipping {run}: seed curves have no overlapping timestep range.")
+        continue
+    grid = np.linspace(start, end, 50)
     ys = np.stack([np.interp(grid, c.index.values, c.values) for c in curves])
     mean = ys.mean(0)
     half = 1.96 * ys.std(0, ddof=1) / np.sqrt(len(ys)) if len(ys) > 1 else np.zeros_like(mean)
