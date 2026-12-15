@@ -19,9 +19,10 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import VecNormalize
 
 from sf.agent import ALGOS, build_model, is_recurrent
-from sf.callbacks import Curriculum, RoundStatsLogger, WinRateEval
+from sf.callbacks import Curriculum, PrioritizedOpponents, RoundStatsLogger, TimeLimit, WinRateEval
 from sf.config import load_config
 from sf.envs import make_vec_env
+from sf.warmstart import warm_start
 
 
 def main():
@@ -57,6 +58,8 @@ def main():
         print(f"resumed from {resume} at {model.num_timesteps} steps")
     else:
         model = build_model(cfg, venv, tb_dir=None)
+        if t.get("init_from"):
+            warm_start(model, t["init_from"])
     model.set_logger(configure(run_dir, ["stdout", "csv", "tensorboard"]))
 
     callbacks = CallbackList([
@@ -73,6 +76,13 @@ def main():
         n_states = len(env_cfg["retro"]["state_paths"])
         callbacks.callbacks.append(Curriculum(n_states, cur["start"], cur["threshold"], cur["window"]))
         venv.env_method("set_active", cur["start"])   # before learn(): its first reset already uses the start pool
+    prio = cfg.get("opponent_sampling") or {}
+    if prio.get("prioritized"):
+        assert not cur.get("enabled"), "use either curriculum or opponent_sampling.prioritized"
+        names = [os.path.splitext(os.path.basename(p))[0] for p in env_cfg["retro"]["state_paths"]]
+        callbacks.callbacks.append(PrioritizedOpponents(names, prio["floor"], prio["window"]))
+    if t.get("max_hours"):
+        callbacks.callbacks.append(TimeLimit(t["max_hours"]))
     try:
         model.learn(total_timesteps=t["total_timesteps"], callback=callbacks,
                     reset_num_timesteps=not bool(resume))

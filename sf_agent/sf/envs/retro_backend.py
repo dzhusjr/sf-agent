@@ -12,10 +12,17 @@ Observation "state" vector (all roughly in [-1, 1]):
   6 own_status/65535, 7 opp_status/65535   raw animation/state codes (scaled)
   8 round_progress    steps in round / max_round_steps
 
+With `features="full"` 39 values are appended, see `_state_extra`: facing-relative geometry,
+distance to the walls, velocities, both fireballs and one-hot fighter states. Two blind spots of
+the basic vector motivated it: fireballs are not in it at all, and the status codes
+(0x200 stand, 0x202 crouch, 0x20A attack, ...) differ by ~3e-5 after the /65535 scaling.
+
 RAM map (sf2_genesis_data.json): the first six variables are the stock stable-retro
 integration. agent_*/enemy_* x, y, status, character are ADDED by us: player structs
 start at 0xFF8000 (agent) and 0xFF8280 (enemy), health sits at +0x42 in both (matches
 the stock addresses), x/y/status offsets come from community RAM maps.
+Fireballs are objects at 0xFF8500 (agent) and 0xFF8580 (enemy): word 0 = active, x at +6, y at +0xA
+(found by diffing RAM during a hadouken, checked for Ryu, Sagat, Guile and Dhalsim).
 -> VERIFY them with tools/probe_ram.py (walk left/right, jump) before trusting them.
 
 Actions: a Discrete set of meaningful moves + optional special-move macros
@@ -54,6 +61,10 @@ MACROS = {
 
 
 VEL_SCALE = 16.0   # position change per agent step (4 frames) mapped to ~[-1, 1] after clipping
+GROUND_Y = 192                        # y of a standing fighter (smaller = higher)
+WALL_L, WALL_R = 50, 460              # measured x range of the stage
+N_STATUS = 11                         # low status byte / 2: 0 stand, 1 crouch, 2 jump, 5 attack, 6 special, 7 hit/block, 10 thrown
+EXTRA_DIM = 17 + 2 * N_STATUS
 
 
 class SF2RetroEnv(gym.Env):
@@ -65,7 +76,7 @@ class SF2RetroEnv(gym.Env):
                  intro_frames: int = 120,
                  win_bonus: float = 1.0, render_mode: str | None = None,
                  state_paths: list[str] | None = None, seed: int | None = None,
-                 use_velocity: bool = False):
+                 use_velocity: bool = False, features: str = "basic"):
         import stable_retro  # imported lazily so other backends work without it
 
         self.frame_skip = frame_skip
@@ -78,7 +89,10 @@ class SF2RetroEnv(gym.Env):
         self.win_bonus = win_bonus
         self.render_mode = render_mode
         self.use_velocity = use_velocity       # +4 features: per-step x/y velocity of both fighters
-        self._prev_pos = None
+        assert features in ("basic", "full"), features
+        self.features = features
+        self._need_img = use_frame or render_mode is not None
+        self._prev_pos = self._prev_extra = None
 
         self.env = stable_retro.make(
             GAME, info=DATA_JSON,
@@ -96,6 +110,7 @@ class SF2RetroEnv(gym.Env):
                 self._states.append((os.path.splitext(os.path.basename(sp))[0], fh.read()))
         self._rng = np.random.default_rng(seed)
         self._active = len(self._states)      # curriculum: only the first `_active` states are drawn
+        self._weights = None                  # opponent sampling probabilities (None = uniform)
         self.state_name = None
         self.buttons = list(self.env.buttons)
 
@@ -104,7 +119,8 @@ class SF2RetroEnv(gym.Env):
             self.actions += [("macro", m) for m in MACROS]
         self.action_space = gym.spaces.Discrete(len(self.actions))
 
-        spaces = {"state": gym.spaces.Box(-1.0, 1.0, (13 if use_velocity else 9,), np.float32)}
+        dim = (13 if use_velocity else 9) + (EXTRA_DIM if features == "full" else 0)
+        spaces = {"state": gym.spaces.Box(-1.0, 1.0, (dim,), np.float32)}
         if use_frame:
             spaces["frame"] = gym.spaces.Box(0, 255, (84, 84, 1), np.uint8)
         self.observation_space = gym.spaces.Dict(spaces)
@@ -143,7 +159,45 @@ class SF2RetroEnv(gym.Env):
     def _hp(self, info):
         return (max(info["health"], 0) / MAX_HP, max(info["enemy_health"], 0) / MAX_HP)
 
-    def _obs(self, img):
+    def _frame(self, mask):
+        """One emulator frame -> (img, emulator_done). Same as env.step(), but skips copying the screen
+        when nobody looks at it (RAM-only training)."""
+        if self._need_img:
+            img, _, done, _, self.info = self.env.step(mask)
+            return img, done
+        em, data = self.env.em, self.env.data
+        em.set_button_mask(mask.astype(np.uint8), 0)
+        em.step()
+        data.update_ram()
+        self.info = dict(data.lookup_all())
+        return None, bool(data.is_done())
+
+    def _state_extra(self) -> np.ndarray:
+        """All horizontal values are relative to the direction the agent faces (like the F/B actions),
+        so the policy does not have to learn the left and the right side separately."""
+        i = self.info
+        ax, ex, ay, ey = (float(i.get(k, 0)) for k in ("agent_x", "enemy_x", "agent_y", "enemy_y"))
+        s = 1.0 if ex >= ax else -1.0
+        own, opp = self._hp(i)
+        width = WALL_R - WALL_L
+        pos = np.array([ax, ex, ay, ey], np.float32)
+        vel = np.zeros(4, np.float32) if self._prev_extra is None else (pos - self._prev_extra) / VEL_SCALE
+        self._prev_extra = pos
+        mine, theirs = i.get("agent_proj", 0) != 0, i.get("enemy_proj", 0) != 0
+        num = [own, opp, abs(ex - ax) / 256.0, s,
+               ((ax - WALL_L) if s > 0 else (WALL_R - ax)) / width,     # room behind the agent
+               ((WALL_R - ex) if s > 0 else (ex - WALL_L)) / width,     # room behind the opponent
+               (GROUND_Y - ay) / 96.0, (GROUND_Y - ey) / 96.0,
+               self.t / self.max_round_steps,
+               s * vel[0], -s * vel[1], -vel[2], -vel[3],               # > 0: approaching / rising
+               float(mine), s * (ex - i.get("agent_proj_x", 0)) / 256.0 if mine else 0.0,
+               float(theirs), s * (i.get("enemy_proj_x", 0) - ax) / 256.0 if theirs else 0.0]
+        status = np.zeros((2, N_STATUS), np.float32)
+        for row, key in enumerate(("agent_status", "enemy_status")):
+            status[row, min((int(i.get(key, 0)) & 0xFF) // 2, N_STATUS - 1)] = 1.0
+        return np.concatenate([np.array(num, np.float32), status.reshape(-1)])
+
+    def _state_basic(self) -> np.ndarray:
         i = self.info
         dx = (i.get("enemy_x", 0) - i.get("agent_x", 0)) / 256.0
         own, opp = self._hp(i)
@@ -156,6 +210,12 @@ class SF2RetroEnv(gym.Env):
             vel = np.zeros(4, np.float32) if self._prev_pos is None else (pos - self._prev_pos) / VEL_SCALE
             self._prev_pos = pos
             s = np.concatenate([s, vel])
+        return s
+
+    def _obs(self, img):
+        s = self._state_basic()
+        if self.features == "full":           # basic values stay first, so basic policies can be extended (sf/warmstart.py)
+            s = np.concatenate([s, self._state_extra()])
         obs = {"state": np.clip(s, -1.0, 1.0)}
         if self.use_frame:
             import cv2
@@ -169,7 +229,7 @@ class SF2RetroEnv(gym.Env):
         noop = np.zeros(len(self.buttons), np.int8)
         img = None
         for _ in range(max_frames):
-            img, _, done, _, self.info = self.env.step(noop)
+            img, done = self._frame(noop)
             if done or (self.info["health"] == MAX_HP and self.info["enemy_health"] == MAX_HP):
                 break
         return img
@@ -178,17 +238,26 @@ class SF2RetroEnv(gym.Env):
         """Curriculum hook: draw start states only from the first k of `state_paths`."""
         self._active = int(min(max(k, 1), len(self._states)))
 
+    def set_weights(self, weights: dict):
+        """Opponent sampling hook: {state_name: weight} (missing names get weight 0)."""
+        w = np.array([float(weights.get(name, 0.0)) for name, _ in self._states])
+        self._weights = w / w.sum() if w.sum() > 0 else None
+
     # ------------------------------------------------------------------ gym API
     def reset(self, *, seed=None, options=None):
         if self._states:
-            self.state_name, self.env.initial_state = self._states[int(self._rng.integers(self._active))]
+            if self._weights is None:
+                k = int(self._rng.integers(self._active))
+            else:
+                k = int(self._rng.choice(len(self._states), p=self._weights))
+            self.state_name, self.env.initial_state = self._states[k]
         img, self.info = self.env.reset(seed=seed)
         self.info = dict(self.info) if self.info else {}
         noop = np.zeros(len(self.buttons), np.int8)
         for _ in range(max(1, self.intro_frames)):        # also populates RAM variables
-            img, _, _, _, self.info = self.env.step(noop)
+            img, _ = self._frame(noop)
         self.t = 0
-        self._prev_pos = None
+        self._prev_pos = self._prev_extra = None
         self.rounds = {"won": 0, "lost": 0}
         self._last_img = img
         own, opp = self._hp(self.info)
@@ -203,7 +272,7 @@ class SF2RetroEnv(gym.Env):
         for tokens, n in self._sequence(action):
             mask = self._mask(tokens)
             for _ in range(n):
-                img, _, emu_done, _, self.info = self.env.step(mask)
+                img, emu_done = self._frame(mask)
                 h, eh = self.info["health"], self.info["enemy_health"]
                 if h < 0 or eh < 0:                      # KO (health goes to -1)
                     round_done, won = True, eh < 0 and h >= 0

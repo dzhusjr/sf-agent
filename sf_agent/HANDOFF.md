@@ -19,6 +19,25 @@ NOT done (your part):
 2. VSC setup and all real training runs. **Nothing has been trained on the VSC yet.**
 3. Baselines E1-E3, seeds, plots, milestone text.
 
+## UPDATE 15 Dec: final run
+
+Commands: README, section "Final run". What was found on the real game (local WSL) and what changed:
+
+- **Blind spots.** The 9 basic features contain no fireballs, and the status codes (low byte: 0 stand, 2 crouch, 4 jump,
+  A attack, C special, E hit/block) differ by only ~3e-5 after `/65535`, so the network could not tell them apart. This fits the
+  weak results against Sagat, Ken and Ryu. `env.retro.features=full` appends 39 values: both fireballs, one-hot status, walls,
+  velocities, facing-relative distances. Fireball objects: 0xFF8500 (agent), 0xFF8580 (enemy), x at +6, y at +0xA.
+- **Warm start.** `train.init_from` starts from an exported PPO-MLP; new inputs get zero weights, so step 0 plays exactly like
+  the old model (checked: action probabilities equal to 2e-7, same win rate over 100 rounds per opponent).
+- **`opponent_sampling.prioritized`**: more fights against opponents with a low rolling win rate. Compare runs with
+  `rollout/opp_mean_win_rate` or `eval/win_rate`, not `rollout/round_win_rate` (biased towards hard opponents).
+- **`train.max_hours`**: stops and saves before Slurm kills the job.
+- `slurm/seeds.slurm` no longer forces `n_envs=16`; the config decides (base.yaml: 16).
+- **Tried and dropped** (1M steps, 1 seed, 60 rounds per opponent): training from scratch with new features + throws + single-round
+  episodes gave 0.30 vs 0.35 for the old setup. Round 1 is about twice as hard as later rounds (random agent 15% vs 32%),
+  so keep `episode: match`. Skipping the intro of rounds 2 and 3 cost the trained model ~10 points, so keep it too.
+- Not known yet: how much the new inputs help after long training. That is what the final run shows.
+
 ## UPDATE 25 Nov: coach meeting, velocity features, AUC
 
 - Coach (18/11): the report must compare our work with existing work (draft in the Claude Doc "SF2 RL related work") and compare win rates across different CPU opponents (`python tools/eval_all.py --all-opponents --rounds 50`, run on a machine with the ROM).

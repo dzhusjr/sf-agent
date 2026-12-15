@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections import deque
 
 import numpy as np
@@ -77,7 +78,57 @@ class RoundStatsLogger(BaseCallback):
         for name, d in self.per_state.items():
             if d:
                 self.logger.record(f"opp/{name}", sum(d) / len(d))
+        if self.per_state:      # every opponent counts the same, whatever the sampling does
+            self.logger.record("rollout/opp_mean_win_rate",
+                               float(np.mean([sum(d) / len(d) for d in self.per_state.values()])))
         self.won = self.lost = 0
+
+
+class PrioritizedOpponents(BaseCallback):
+    """Fight the opponents you lose to more often: p_i = floor / n + (1 - floor) * loss_i / sum(loss),
+    with loss_i = 1 - rolling win rate against opponent i. All opponents stay in the pool.
+    Compare runs with rollout/opp_mean_win_rate or eval/win_rate: rollout/round_win_rate is biased
+    towards hard opponents here."""
+
+    def __init__(self, names: list[str], floor: float = 0.5, window: int = 100, min_rounds: int = 20):
+        super().__init__()
+        self.floor, self.min_rounds = floor, min_rounds
+        self.recent = {n: deque(maxlen=window) for n in names}
+
+    def probabilities(self) -> dict[str, float]:
+        # opponents with too few rounds count as "always lost", so they get sampled
+        loss = {n: 1.0 - sum(d) / len(d) if len(d) >= self.min_rounds else 1.0 for n, d in self.recent.items()}
+        total, n = sum(loss.values()), len(loss)
+        return {k: self.floor / n + (1 - self.floor) * (v / total if total > 0 else 1 / n) for k, v in loss.items()}
+
+    def _on_step(self) -> bool:
+        for info in self.locals["infos"]:
+            if info.get("round_done") and info.get("state_name") in self.recent:
+                self.recent[info["state_name"]].append(int(bool(info.get("round_won"))))
+        return True
+
+    def _on_rollout_end(self) -> None:
+        p = self.probabilities()
+        self.training_env.env_method("set_weights", p)
+        for name, v in p.items():
+            self.logger.record(f"sampling/{name}", v)
+
+
+class TimeLimit(BaseCallback):
+    """Stops training cleanly after `hours`, so model.zip is written before Slurm kills the job."""
+
+    def __init__(self, hours: float):
+        super().__init__()
+        self.seconds = hours * 3600
+
+    def _on_training_start(self) -> None:
+        self._t0 = time.time()
+
+    def _on_step(self) -> bool:
+        if time.time() - self._t0 < self.seconds:
+            return True
+        print(f"time limit reached at {self.num_timesteps} steps, stopping")
+        return False
 
 
 class Curriculum(BaseCallback):

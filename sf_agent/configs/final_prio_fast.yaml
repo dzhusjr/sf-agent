@@ -1,0 +1,7 @@
+# final_prio with bigger updates: earlier runs had a low approx_kl (~0.004), i.e. room for a higher learning rate.
+#   sbatch --array=0-2 slurm/seeds.slurm configs/final_prio_fast.yaml
+base: final_prio.yaml
+run_name: final_prio_fast
+train:
+  learning_rate: 5.0e-4
+  clip_range: 0.2

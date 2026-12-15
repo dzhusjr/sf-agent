@@ -1,0 +1,6 @@
+# final + more fights against the opponents it loses to (Sagat, Ken, Ryu).
+#   sbatch --array=0-2 slurm/seeds.slurm configs/final_prio.yaml
+base: final.yaml
+run_name: final_prio
+opponent_sampling:
+  prioritized: true

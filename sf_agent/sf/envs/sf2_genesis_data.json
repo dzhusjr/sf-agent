@@ -12,6 +12,12 @@
     "enemy_status": {"address": 16745090, "type": ">u2"},
     "enemy_x": {"address": 16745094, "type": ">u2"},
     "enemy_y": {"address": 16745098, "type": ">u2"},
-    "enemy_character": {"address": 16745563, "type": "|u1"}
+    "enemy_character": {"address": 16745563, "type": "|u1"},
+    "agent_proj": {"address": 16745728, "type": ">u2"},
+    "agent_proj_x": {"address": 16745734, "type": ">u2"},
+    "agent_proj_y": {"address": 16745738, "type": ">u2"},
+    "enemy_proj": {"address": 16745856, "type": ">u2"},
+    "enemy_proj_x": {"address": 16745862, "type": ">u2"},
+    "enemy_proj_y": {"address": 16745866, "type": ">u2"}
   }
 }

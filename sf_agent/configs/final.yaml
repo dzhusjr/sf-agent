@@ -1,0 +1,20 @@
+# FINAL RUN: continue from the best model so far (ppo_mlp seed 0, 0.52 win rate) with the inputs it was missing:
+# fireballs, what the opponent is doing, walls, velocities. At step 0 it plays exactly like that model.
+#   sbatch --array=0-2 slurm/seeds.slurm configs/final.yaml
+base: base.yaml
+run_name: final
+out_dir: runs_final      # kept apart from the older runs in runs/
+algo: ppo
+env:
+  frame_stack: 4
+  retro:
+    features: full
+train:
+  init_from: init/ppo_mlp_seed0.npz
+  n_envs: 32
+  total_timesteps: 20000000
+  max_hours: 7.4          # saves model.zip before the 8 h Slurm limit
+  checkpoint_every: 1000000
+eval:
+  every: 500000
+  rounds: 60

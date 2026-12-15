@@ -18,7 +18,7 @@ train.py  eval.py  demo.py  bench_fps.py
 configs/   base.yaml (all defaults, commented), ppo_mlp, ppo_cnn, lstm, lstm_aux, lstm_frame, smoke
 sf/envs/   retro_backend.py, dummy_backend.py, common.py, __init__.py (factory)
 sf/algos/  aux_recurrent_ppo.py   <- RecurrentPPO + PPG-style auxiliary phase (the method)
-sf/        agent.py (build/load/play), callbacks.py (win-rate eval), config.py
+sf/        agent.py (build/load/play), callbacks.py (win-rate eval, opponent sampling), warmstart.py, config.py
 slurm/     bench, seeds (3-seed array), train_gpu
 vsc/       setup_vsc.sh, env.sh
 tools/     probe_ram.py, make_state.py, plot_runs.py
@@ -30,7 +30,7 @@ tests/     end-to-end smoke tests (no ROM needed)
 ```bash
 python3.11 -m venv .venv && source .venv/bin/activate      # macOS arm64: use Python 3.11 or 3.12
 pip install torch && pip install -r requirements.txt
-python -m pytest -q tests/                                 # 7 tests, about 2 min
+python -m pytest -q tests/                                 # 10 tests, about 3 min
 python train.py -c configs/smoke.yaml                      # toy game, writes runs/smoke/seed0
 python eval.py runs/smoke/seed0 --rounds 20
 ```
@@ -64,7 +64,7 @@ copy finished runs back.
 # once, on a login node, from the repo root in $VSC_DATA:
 bash vsc/setup_vsc.sh $VSC_DATA/roms          # venv on top of the PyTorch module, imports ROM, runs tests
 sbatch slurm/bench.slurm                      # FIRST: steps/s for 1/8/16/32 envs -> budget
-sbatch slurm/seeds.slurm configs/ppo_mlp.yaml # baseline, 3 seeds
+sbatch slurm/seeds.slurm configs/ppo_mlp.yaml # baseline, seed 0 (3 seeds: sbatch --array=0-2 ...)
 sbatch slurm/seeds.slurm configs/lstm.yaml
 sbatch slurm/seeds.slurm configs/lstm_aux.yaml
 squeue --clusters=wice --user=$USER   # PD = waiting, R = running
@@ -77,6 +77,25 @@ python tools/plot_runs.py runs/ppo_mlp runs/lstm runs/lstm_aux -o figures/win_ra
 - Training is **CPU-bound** (emulator), so use wice `batch` nodes. GPUs only matter for the frame ablation (`slurm/train_gpu.slurm`).
 - 12 h limit: checkpoints are saved every 250k steps. To resume, add `train.resume=runs/.../checkpoints/rl_model_<N>_steps.zip`.
 - Check the credit balance of `lp_deeplearning_gt_2026b` before launching big sweeps.
+
+### Final run (Dec 2026): 9 jobs, at most 8 h each
+
+All three configs continue from the best earlier model (`init/ppo_mlp_seed0.npz`, PPO-MLP, 0.52 win rate on the
+training opponents) and add the inputs it could not see. Run from `$VSC_DATA/sf-agent/sf_agent`:
+
+```bash
+sbatch --array=0-2 slurm/seeds.slurm configs/final.yaml            # new inputs
+sbatch --array=0-2 slurm/seeds.slurm configs/final_prio.yaml       # + more fights against opponents it loses to
+sbatch --array=0-2 slurm/seeds.slurm configs/final_prio_fast.yaml  # + higher learning rate
+squeue --me --clusters=wice
+# when all 9 are done (about 7.5 h after they start):
+sbatch slurm/eval_final.slurm                                      # all models x all opponents, 100 rounds each
+cat runs_final/eval_summary.csv                                    # the summary per config is at the end of logs/sf-eval-*.out
+```
+
+Training stops by itself after 7.4 h or 20M steps and saves `runs_final/<config>/seed<N>/model.zip`.
+Pick the model with the highest mean over the 9 training opponents, then re-evaluate that one with fresh rounds
+(`python eval.py runs_final/<config>/seed<N> --rounds 300`): the best of 9 scores is optimistic.
 
 ## 4. Demo on the laptop
 

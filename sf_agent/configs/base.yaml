@@ -27,6 +27,7 @@ env:
     use_macros: true     # add hadouken / shoryuken / tatsumaki macro actions
     episode: match       # round | match (best of 3)
     intro_frames: 120    # skip the 'ROUND 1 / FIGHT' intro (no control for ~115 frames, measured)
+    features: basic      # basic (9 values) | full (+39: fireballs, one-hot status, walls, velocities, facing-relative)
 
 algo: ppo                # ppo | recurrent_ppo | aux_recurrent_ppo
 
@@ -50,12 +51,19 @@ train:
   device: auto           # cpu is usually faster for small MLP/LSTM policies
   checkpoint_every: 250000
   resume: null           # path to a checkpoint .zip to continue training
+  init_from: null        # .npz with the weights of a trained PPO-MLP to start from (sf/warmstart.py)
+  max_hours: null        # stop and save cleanly after this many hours (Slurm kills the job without saving)
 
 curriculum:              # multi-opponent only: start with the first `start` states of env.retro.state_paths (ladder order)
   enabled: false         # and add the next when the rolling win rate over `window` rounds reaches `threshold`
   start: 1
   threshold: 0.5
   window: 100
+
+opponent_sampling:       # multi-opponent only: p_i = floor/n + (1-floor) * loss rate against i, normalised
+  prioritized: false     # true -> meet the opponents you lose to more often
+  floor: 0.5             # share of fights drawn uniformly
+  window: 100            # rounds in the rolling win rate per opponent
 
 aux:                     # only used by aux_recurrent_ppo
   k: 8                   # label: "will I be hit within the next k agent steps?"

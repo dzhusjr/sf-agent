@@ -9,5 +9,6 @@ probe_frames/
 *.gen
 *.bin
 runs_vsc/
+runs_final/
 *.tar.gz
 .sf_patch.zip.done
